@@ -38,6 +38,7 @@ export type AuditAction =
   | 'node.permanent_delete'
   | 'node.image_upload'
   | 'node.image_delete'
+  | 'node.image_resize'
   // relation
   | 'relation.create'
   | 'relation.delete'

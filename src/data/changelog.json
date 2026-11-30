@@ -1,5 +1,32 @@
 [
   {
+    "date": "2026-11-30",
+    "ja": [
+      "画像メニューに「サイズ変更」を追加しました。100%〜10% を選ぶと、本文のその画像の表示サイズが変わります。画像を削除したとき、サイズを変えた画像のタグも本文から消えるようにしました"
+    ],
+    "en": [
+      "Added Resize to the image menu. Choose 100% to 10% to change how large the image appears in the content. Deleting an image now also removes its resized tags from the content."
+    ]
+  },
+  {
+    "date": "2026-11-29",
+    "ja": [
+      "ツリーの編集履歴を追加しました。ヘッダーのロール表示の右にある履歴ボタンで、誰がいつどのノードを登録・変更・ゴミ箱へ移動したかを新しい順に見られ、「←」でそのノードへ移動できます（オーナーと編集者のみ）"
+    ],
+    "en": [
+      "Added tree activity. Use the activity button next to your role in the header to see who created, edited, or trashed which node and when, newest first, and jump to a node with \"←\" (owners and editors only)."
+    ]
+  },
+  {
+    "date": "2026-11-27",
+    "ja": [
+      "ノードの縦3点メニューの先頭に「子ノード作成」「兄弟ノード作成」を移動しました"
+    ],
+    "en": [
+      "Moved Create Child Node and Create Sibling Node to the top of the node menu."
+    ]
+  },
+  {
     "date": "2026-11-25",
     "ja": [
       "ヘルプに「変更履歴」タブを追加しました。設定メニューと「new ver.」のダイアログからも開けます",

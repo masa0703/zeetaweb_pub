@@ -404,7 +404,10 @@
     "imageMenuLabel": "Image menu",
     "openInNewTab": "Open in new tab",
     "fileName": "File name",
-    "imageThumbnail": "Image thumbnail",
+    "imageSize": "Resize",
+    "imageSizeCustom": "Other ({value})",
+    "imageSizeMixed": "Mixed",
+    "imageResizeFailed": "Failed to resize the image",
     "imageThumbnailLoadFailed": "Could not load the image thumbnail",
     "imageInsertPreviewDenied": "Images cannot be inserted while previewing. Switch to edit view.",
     "imageOperationUnavailable": "Image operations are unavailable on this screen",
@@ -619,5 +622,23 @@
       "privacy": "Privacy",
       "switchLanguage": "日本語"
     }
+  },
+  "activity": {
+    "title": "Tree activity",
+    "open": "Activity",
+    "refresh": "Reload the latest activity",
+    "close": "Close",
+    "loadMore": "Show more",
+    "loading": "Loading…",
+    "empty": "No activity yet",
+    "loadFailed": "Couldn't load the activity",
+    "forbidden": "You don't have permission to view this tree's activity",
+    "unknownUser": "Unknown user",
+    "deletedNode": "Deleted node",
+    "colDate": "Date",
+    "colOperation": "Action",
+    "colNode": "Node",
+    "colActor": "By",
+    "showInTree": "Show this node in the tree"
   }
 }

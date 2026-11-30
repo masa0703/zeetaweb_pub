@@ -341,9 +341,16 @@ test.describe('ショートカット・コンテキストメニュー', () => {
     // ノード右端の縦三点ボタンからメニューを開く
     const menu = await openNodeContextMenu(page, 'メニューテスト')
 
-    // 新しい4項目が表示されること
+    const firstEntries = await menu.locator(':scope > *').evaluateAll(entries =>
+      entries.slice(0, 4).map(entry => entry.classList.contains('context-menu-separator')
+        ? 'separator'
+        : entry.dataset.action)
+    )
+    expect(firstEntries).toEqual(['add-child', 'add-sibling', 'duplicate', 'separator'])
+
     await expect(menu.locator('.context-menu-item').filter({ hasText: '子ノード作成' })).toBeVisible()
     await expect(menu.locator('.context-menu-item').filter({ hasText: '兄弟ノード作成' })).toBeVisible()
+    await expect(menu.locator('[data-action="duplicate"]')).toBeVisible()
     await expect(menu.locator('.context-menu-item').filter({ hasText: '上に移動' })).toBeVisible()
     await expect(menu.locator('.context-menu-item').filter({ hasText: '下に移動' })).toBeVisible()
     console.log('✅ TC-SHORT-010: ノードメニューに新しい項目が表示される')

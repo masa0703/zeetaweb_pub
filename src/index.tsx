@@ -111,6 +111,7 @@ import {
 import { storeNodeImage, validateNodeImage, type NodeImageRejection } from './services/node-images'
 import { MCP_IMAGE_UPLOAD_PATH, consumeImageUpload } from './services/mcp-image-uploads'
 import { parseSearchQuery } from './services/search'
+import { readTreeActivity } from './services/tree-activity'
 import {
   appendRelation,
   checkNewRelation,
@@ -125,6 +126,8 @@ import {
   MAX_NODE_IMAGE_SIZE_BYTES,
   buildNodeImageFileUrl,
   stripNodeImageMarkdownReferences,
+  resizeNodeImageReferences,
+  isNodeImageSizePercent,
   buildStoredImageFileName,
   normalizeImageBaseName,
   resolveImageExt,
@@ -3648,6 +3651,95 @@ app.delete('/api/trees/:tree_id/nodes/:node_id/images/:image_id', authMiddleware
   }
 })
 
+// 本文の中の、この画像のタグ（`![…](url)` と `<img src="url">`）をすべて同じサイズにする。
+// 保存済みの content は書き換えて保存し、渡された content（エディタの現在の内容）は書き換えた文字列を返すだけ（削除と同じ扱い）
+app.put('/api/trees/:tree_id/nodes/:node_id/images/:image_id/size', authMiddleware, async (c) => {
+  try {
+    const user = getCurrentUser(c)
+    const treeId = parseInt(c.req.param('tree_id'))
+    const nodePublicId = c.req.param('node_id')
+    const imageId = parseInt(c.req.param('image_id'))
+
+    if (isNaN(treeId) || !isValidPublicNodeId(nodePublicId) || isNaN(imageId)) {
+      return c.json({ success: false, error: 'Invalid tree ID, node ID, or image ID' }, 400)
+    }
+    if (requestBodyIsTooLarge(c.req.header('content-length'))) {
+      return c.json({ success: false, error: 'Request body is too large' }, 413)
+    }
+
+    let parsedBody: { percent?: unknown; content?: unknown } | null
+    try {
+      parsedBody = JSON.parse(await c.req.text())
+    } catch {
+      return c.json({ success: false, error: 'Invalid JSON body' }, 400)
+    }
+    const percent = parsedBody?.percent
+    if (!isNodeImageSizePercent(percent)) {
+      return c.json({ success: false, error: 'percent must be one of 100, 90, ..., 10' }, 400)
+    }
+    let editorContent: string | null = null
+    if (parsedBody?.content !== undefined) {
+      const validContent = validateTextLimit(parsedBody.content, 'Node content', NODE_CONTENT_MAX_LENGTH)
+      if (!validContent.ok) return c.json({ success: false, error: validContent.error }, 400)
+      editorContent = validContent.value
+    }
+
+    const nodeId = await resolvePublicNodeId(c.env.DB, treeId, nodePublicId)
+    if (!nodeId) {
+      return c.json({ success: false, error: 'Node not found' }, 404)
+    }
+
+    const canEdit = await canEditTree(c.env.DB, treeId, user.user_id)
+    if (!canEdit) {
+      return c.json({ success: false, error: 'You do not have permission to edit this tree' }, 403)
+    }
+
+    const nodeRow = await c.env.DB.prepare(
+      'SELECT id, content FROM nodes WHERE id = ? AND tree_id = ?'
+    )
+      .bind(nodeId, treeId)
+      .first<{ id: number; content: string | null }>()
+    if (!nodeRow) {
+      return c.json({ success: false, error: 'Node not found' }, 404)
+    }
+
+    const imageRow = await c.env.DB.prepare(
+      'SELECT id, file_name FROM node_images WHERE id = ? AND tree_id = ? AND node_id = ?'
+    )
+      .bind(imageId, treeId, nodeId)
+      .first<{ id: number; file_name: string }>()
+    if (!imageRow) {
+      return c.json({ success: false, error: 'Image not found' }, 404)
+    }
+
+    const imageUrl = buildNodeImageFileUrl(treeId, nodePublicId, imageId)
+    const fallbackAlt = imageRow.file_name || 'image'
+    const updatedContent = resizeNodeImageReferences(nodeRow.content, imageUrl, percent, fallbackAlt)
+    const contentUpdated = updatedContent !== String(nodeRow.content || '')
+    if (contentUpdated) {
+      await c.env.DB.prepare(
+        `UPDATE nodes
+         SET content = ?, updated_by_user_id = ?, version = version + 1, updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND tree_id = ?`
+      ).bind(updatedContent, user.user_id, nodeId, treeId).run()
+      logAuditFromContext(c, { userId: user.user_id, action: 'node.image_resize', targetType: 'node', targetId: nodeId, treeId })
+    }
+
+    return c.json({
+      success: true,
+      data: {
+        id: imageId,
+        percent,
+        content_updated: contentUpdated,
+        ...(editorContent === null ? {} : { editor_content: resizeNodeImageReferences(editorContent, imageUrl, percent, fallbackAlt) }),
+      },
+    })
+  } catch (error) {
+    console.error('Failed to resize node image:', error)
+    return c.json({ success: false, error: 'Internal server error' }, 500)
+  }
+})
+
 app.get('/api/trees/:tree_id/nodes', authMiddleware, async (c) => {
   try {
     const user = getCurrentUser(c)
@@ -3867,6 +3959,36 @@ app.get('/api/trees/:tree_id/nodes/:id', authMiddleware, async (c) => {
     return c.json({ success: true, data: node })
   } catch (error) {
     console.error('Failed to get node:', error)
+    return c.json({ success: false, error: 'Internal server error' }, 500)
+  }
+})
+
+// ツリーの編集履歴（登録・変更・ゴミ箱の出し入れ）。オーナーと編集者だけが見られる
+app.get('/api/trees/:tree_id/activity', authMiddleware, async (c) => {
+  try {
+    const user = getCurrentUser(c)
+    const rawTreeId = c.req.param('tree_id')
+    if (!/^\d+$/.test(rawTreeId)) {
+      return c.json({ success: false, error: 'Invalid tree ID' }, 400)
+    }
+    const treeId = Number(rawTreeId)
+    const rawBefore = c.req.query('before')
+    let before: number | null = null
+    if (rawBefore !== undefined) {
+      const parsed = Number(rawBefore)
+      if (!/^\d+$/.test(rawBefore) || !Number.isSafeInteger(parsed) || parsed < 1) {
+        return c.json({ success: false, error: 'before must be a positive integer' }, 400)
+      }
+      before = parsed
+    }
+    const role = await getUserRole(c.env.DB, treeId, user.user_id)
+    if (role !== 'owner' && role !== 'editor') {
+      return c.json({ success: false, error: 'Access denied' }, 403)
+    }
+    const data = await readTreeActivity(c.env.DB, treeId, before)
+    return c.json({ success: true, data })
+  } catch (error) {
+    console.error('Failed to get tree activity:', error)
     return c.json({ success: false, error: 'Internal server error' }, 500)
   }
 })
@@ -4600,6 +4722,8 @@ app.post('/api/trees/:tree_id/nodes/:id/duplicate', authMiddleware, async (c) =>
     const publicRelation = relationWithType
 
     logAuditFromContext(c, { userId: user.user_id, action: 'node.duplicate', targetType: 'node', targetId: sourceNodeId, treeId })
+    // ツリー編集履歴では複製先を「Created」として出す（node.duplicate は複製元を指すため対象外）
+    logAuditFromContext(c, { userId: user.user_id, action: 'node.create', targetType: 'node', targetId: duplicatedNodeId, treeId })
     return c.json({
       success: true,
       data: {
@@ -6282,6 +6406,7 @@ const getEditorHTML = () => `
         <link href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/css/all.min.css" rel="stylesheet" integrity="sha384-iw3OoTErCYJJB9mCa8LNS2hbsQ7M3C0EpIsO/H5+EGAkPGc6rk+V8i04oW/K5xq0" crossorigin="anonymous">
         <link rel="stylesheet" href="/static/dark.css">
         <link rel="stylesheet" href="/static/tree-rail.css?v=${__BUILD_STAMP__}">
+        <link rel="stylesheet" href="/static/tree-activity.css?v=${__BUILD_STAMP__}">
         <link rel="expect" href="#tree-rail-render-ready" blocking="render">
         <script src="/static/theme.js" defer></script>
         <!-- ByteMD Markdown Editor -->
@@ -7550,6 +7675,7 @@ const getEditorHTML = () => `
         <script src="/static/table-editor.js?v=${__BUILD_STAMP__}"></script>
         <script src="/static/version-check.js?v=${__BUILD_STAMP__}"></script>
         <script src="/static/tree-rail.js?v=${__BUILD_STAMP__}"></script>
+        <script src="/static/tree-activity.js?v=${__BUILD_STAMP__}"></script>
         <!-- ここまで解析してから最初の描画をする（左バーを前ページの一覧で描いた後に、切替アニメーションの比較をさせる） -->
         <div id="tree-rail-render-ready" hidden></div>
         <script src="/static/app.js?v=${__BUILD_STAMP__}"></script>

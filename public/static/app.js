@@ -488,6 +488,12 @@ function ensureNodeImageUiStyles() {
     .node-image-menu-action.is-danger i { color:#dc2626; }
     .node-image-menu-action.is-disabled { color:#9ca3af; cursor:default; pointer-events:none; }
     .node-image-menu-action i { width:14px; color:#6b7280; text-align:center; flex:0 0 auto; }
+    .node-image-menu-size-row { display:flex; align-items:center; gap:8px; padding:5px 9px; font-size:13px; color:#1f2937; }
+    .node-image-menu-size-row i { width:14px; color:#6b7280; text-align:center; flex:0 0 auto; }
+    .node-image-menu-size-row span { flex:1 1 auto; }
+    .node-image-menu-size { flex:0 0 auto; min-width:92px; padding:3px 6px; border:1px solid #d1d5db; border-radius:6px; background:#fff; color:#1f2937; font-size:12px; cursor:pointer; }
+    .node-image-menu-size:focus-visible { outline:2px solid #2563eb; outline-offset:1px; }
+    .node-image-menu-size:disabled { color:#9ca3af; cursor:default; }
     .node-image-menu-readonly { margin-top:8px; padding-top:8px; border-top:1px solid #e5e7eb; }
     .node-image-menu-label { display:block; margin-bottom:4px; font-size:10px; font-weight:700; letter-spacing:0.04em; color:#6b7280; text-transform:uppercase; }
     .node-image-menu-file-name { display:block; font-size:12px; line-height:1.5; color:#111827; white-space:normal; word-break:break-word; }
@@ -513,6 +519,9 @@ function ensureNodeImageUiStyles() {
     html.theme-dark .node-image-menu-action.is-danger { color:#fca5a5; }
     html.theme-dark .node-image-menu-action.is-danger i { color:#f87171; }
     html.theme-dark .node-image-menu-action i { color:#9ca3af; }
+    html.theme-dark .node-image-menu-size-row { color:#e5e7eb; }
+    html.theme-dark .node-image-menu-size-row i { color:#9ca3af; }
+    html.theme-dark .node-image-menu-size { background:#111827; border-color:#4b5563; color:#e5e7eb; }
     html.theme-dark .node-image-menu-readonly { border-top-color:#374151; }
     html.theme-dark .node-image-menu-label { color:#9ca3af; }
     html.theme-dark .node-image-menu-file-name { color:#f3f4f6; }
@@ -559,7 +568,8 @@ function setNodeImagePreviewFallback(imageId) {
   if (frame) frame.classList.add('is-error')
 }
 
-async function refreshNodeImagesAfterDelete(nodeId, editorContent) {
+// 画像の削除・サイズ変更でサーバが本文を書き換えた後に、画像一覧とエディタを更新する
+async function refreshNodeAfterImageContentChange(nodeId, editorContent) {
   nodeImages = await fetchNodeImages(nodeId)
   renderNodeImageIcons(nodeId)
 
@@ -589,10 +599,79 @@ async function handleNodeImageDelete(nodeId, imageId) {
     const currentEditorContent = selectedNodeId === nodeId && window.currentEditor ? window.currentEditor.value() : null
     const result = await deleteNodeImage(nodeId, imageId, currentEditorContent)
     if (!result) return
-    await refreshNodeImagesAfterDelete(nodeId, result.editor_content)
+    await refreshNodeAfterImageContentChange(nodeId, result.editor_content)
   } finally {
     hideLoading()
   }
+}
+
+async function handleNodeImageResize(nodeId, imageId, percent) {
+  if (!canOperateNodeImages()) return
+  if (!imageId || !NODE_IMAGE_SIZE_PERCENTS.includes(percent)) return
+
+  closeNodeImageMenu()
+  showLoading()
+  try {
+    const currentEditorContent = selectedNodeId === nodeId && window.currentEditor ? window.currentEditor.value() : null
+    const result = await resizeNodeImage(nodeId, imageId, percent, currentEditorContent)
+    if (!result) return
+    await refreshNodeAfterImageContentChange(nodeId, result.editor_content)
+  } finally {
+    hideLoading()
+  }
+}
+
+const NODE_IMAGE_SIZE_PERCENTS = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10]
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+// <img ...> の属性を読む（引用符の中の文字を属性名と取り違えないよう、先頭から順に読む）
+function readImgTagAttribute(tag, name) {
+  const inner = tag.replace(/^<img\b/i, '').replace(/\/?>$/, '')
+  for (const match of inner.matchAll(/([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    if (match[1].toLowerCase() === name) return (match[2] ?? match[3] ?? match[4] ?? '').trim()
+  }
+  return null
+}
+
+// 本文の中の、この画像のタグから今のサイズを読む（サーバの src/utils/node-images.ts の readNodeImageSize と同じ判定）
+function readNodeImageSizeFromContent(content, imageUrl) {
+  const text = String(content || '')
+  const markdownPattern = new RegExp(`!\\[(?:(?!\\]\\(|!\\[)[^\\n])*\\]\\(${escapeRegExp(imageUrl)}(?:\\s+"[^"]*")?\\)`, 'g')
+  const values = [...text.matchAll(markdownPattern)].map(() => '100%')
+  for (const match of text.matchAll(/<img\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi)) {
+    if (readImgTagAttribute(match[0], 'src') !== imageUrl) continue
+    values.push(readImgTagAttribute(match[0], 'width') || '100%')
+  }
+  const uniqueValues = [...new Set(values)]
+  if (uniqueValues.length === 0) return { kind: 'none' }
+  if (uniqueValues.length > 1) return { kind: 'mixed' }
+  const percentMatch = /^(\d+)%$/.exec(uniqueValues[0])
+  const percent = percentMatch ? Number(percentMatch[1]) : NaN
+  if (NODE_IMAGE_SIZE_PERCENTS.includes(percent)) return { kind: 'percent', percent }
+  return { kind: 'custom', value: uniqueValues[0] }
+}
+
+function buildNodeImageSizeOptionsHtml(size) {
+  const placeholder = size.kind === 'custom'
+    ? t('editor.imageSizeCustom', { value: size.value })
+    : size.kind === 'mixed' ? t('editor.imageSizeMixed') : null
+  const selectedPercent = size.kind === 'percent' ? size.percent : size.kind === 'none' ? 100 : null
+  const placeholderHtml = placeholder === null ? '' : `<option value="" disabled selected>${escapeHtml(placeholder)}</option>`
+  return placeholderHtml + NODE_IMAGE_SIZE_PERCENTS.map(percent => (
+    `<option value="${percent}" ${percent === selectedPercent ? 'selected' : ''}>${percent}%</option>`
+  )).join('')
+}
+
+// メニューを開いたときに、エディタの今の内容（無ければ保存済みの内容）からサイズを読んで選択リストに出す
+function syncNodeImageSizeSelect(imageId) {
+  const select = document.querySelector(`.node-image-menu-size[data-image-id="${imageId}"]`)
+  const image = nodeImages.find(img => img.id === imageId)
+  if (!select || !image?.url) return
+  const content = window.currentEditor ? window.currentEditor.value() : (getNodeById(selectedNodeId)?.content || '')
+  select.innerHTML = buildNodeImageSizeOptionsHtml(readNodeImageSizeFromContent(content, image.url))
 }
 
 function toggleNodeImageMenu(imageId) {
@@ -607,6 +686,7 @@ function toggleNodeImageMenu(imageId) {
   const menu = icon?.querySelector('.node-image-menu')
   if (!icon || !menu) return
 
+  syncNodeImageSizeSelect(imageId)
   icon.setAttribute('aria-expanded', 'true')
   menu.classList.add('active')
   activeNodeImageMenuImageId = imageId
@@ -2593,6 +2673,16 @@ function createContextMenu() {
     menu = document.createElement('div')
     menu.id = 'node-context-menu'
     menu.innerHTML = `
+      <div class="context-menu-item" data-action="add-child">
+        <i class="fas fa-plus"></i>
+        <span>${t('editor.createChildNode')}</span>
+        <span class="context-menu-shortcut">Alt+N</span>
+      </div>
+      <div class="context-menu-item" data-action="add-sibling">
+        <i class="fas fa-plus-circle"></i>
+        <span>${t('editor.createSiblingNode')}</span>
+        <span class="context-menu-shortcut">Alt+Shift+N</span>
+      </div>
       <div class="context-menu-item" data-action="duplicate">
         <i class="fas fa-copy"></i>
         <span>${t('editor.duplicate')}</span>
@@ -2613,17 +2703,6 @@ function createContextMenu() {
         <i class="fas fa-paste"></i>
         <span>${t('editor.pasteHelp')}</span>
         <span class="context-menu-shortcut">⌘V</span>
-      </div>
-      <div class="context-menu-separator"></div>
-      <div class="context-menu-item" data-action="add-child">
-        <i class="fas fa-plus"></i>
-        <span>${t('editor.createChildNode')}</span>
-        <span class="context-menu-shortcut">Alt+N</span>
-      </div>
-      <div class="context-menu-item" data-action="add-sibling">
-        <i class="fas fa-plus-circle"></i>
-        <span>${t('editor.createSiblingNode')}</span>
-        <span class="context-menu-shortcut">Alt+Shift+N</span>
       </div>
       <div class="context-menu-separator"></div>
       <div class="context-submenu-trigger" data-action="sort-submenu">
@@ -3475,6 +3554,7 @@ function updateTreeHeader() {
         <span class="role-label-full">${roleLabels[currentUserRole] || currentUserRole}</span>
         <span class="role-label-short">${roleLabelsShort[currentUserRole] || ''}</span>
       </span>`)}
+      ${hasTree && canViewTreeActivity() ? window.ZeetaTreeActivity.buttonHtml() : ''}
       <span id="update-badge-slot"></span>
       ${hasTree && currentUserRole === 'viewer' ? `<span class="text-gray-500" style="font-size: 0.8rem; font-weight: 500; white-space: nowrap;">${t('editor.viewOnly')}</span>` : ''}
     </div>
@@ -3526,6 +3606,9 @@ function updateTreeHeader() {
     </div>
   `
   window.ZeetaTreeRail.bindHeaderEvents()
+  document.getElementById(window.ZeetaTreeActivity.BUTTON_ID)?.addEventListener('click', () => {
+    window.ZeetaTreeActivity.open({ getTreeId: () => currentTreeId, navigate: openNodeFromActivity })
+  })
   const reloadTreeBtn = document.getElementById('reload-tree-btn')
   if (reloadTreeBtn) {
     reloadTreeBtn.addEventListener('click', async () => {
@@ -4412,6 +4495,25 @@ async function deleteNodeImage(nodeId, imageId, editorContent = null) {
   } catch (error) {
     console.error('Failed to delete node image:', error)
     const message = error.response?.data?.error || t('editor.imageDeleteFailed')
+    showToast(message, 'error')
+  }
+  return null
+}
+
+// 本文の中の、この画像のタグを全部同じサイズにする。削除と同じく、現在のエディタ内容を渡すと
+// 書き換えた文字列を editor_content で返す（DB には保存済みの内容を書き換えたものが入る）
+async function resizeNodeImage(nodeId, imageId, percent, editorContent = null) {
+  if (!canEdit()) {
+    showToast(t('editor.editPermissionRequired'), 'error')
+    return null
+  }
+  try {
+    const data = typeof editorContent === 'string' ? { percent, content: editorContent } : { percent }
+    const response = await axios.put(`/api/trees/${currentTreeId}/nodes/${nodeId}/images/${imageId}/size`, data)
+    if (response.data.success) return response.data.data || {}
+  } catch (error) {
+    console.error('Failed to resize node image:', error)
+    const message = error.response?.data?.error || t('editor.imageResizeFailed')
     showToast(message, 'error')
   }
   return null
@@ -7557,6 +7659,13 @@ function renderNodeImageIcons(nodeId) {
           <i class="fas fa-external-link-alt"></i>
           <span>${t('editor.openInNewTab')}</span>
         </button>
+        <label class="node-image-menu-size-row">
+          <i class="fas fa-expand-alt"></i>
+          <span>${t('editor.imageSize')}</span>
+          <select class="node-image-menu-size" data-image-id="${image.id}" aria-label="${t('editor.imageSize')}" ${canOperateNodeImages() ? '' : 'disabled'}>
+            ${buildNodeImageSizeOptionsHtml({ kind: 'none' })}
+          </select>
+        </label>
         <button
           type="button"
           class="node-image-menu-action is-danger ${canOperateNodeImages() ? '' : 'is-disabled'}"
@@ -7573,7 +7682,6 @@ function renderNodeImageIcons(nodeId) {
           <span class="node-image-menu-file-name">${escapeHtml(image.file_name || 'image')}</span>
         </div>
         <div class="node-image-menu-preview-wrap">
-          <span class="node-image-menu-label">${t('editor.imageThumbnail')}</span>
           <div class="node-image-menu-preview-frame" data-image-id="${image.id}">
             <img class="node-image-menu-preview" data-image-id="${image.id}" src="${escapeHtml(image.url || '')}" alt="${escapeHtml(image.file_name || 'image')}" loading="lazy">
             <div class="node-image-menu-preview-fallback">${t('editor.imageThumbnailLoadFailed')}</div>
@@ -7593,6 +7701,8 @@ function renderNodeImageIcons(nodeId) {
     })
 
     icon.addEventListener('keydown', (event) => {
+      // メニューの中（サイズの選択リスト・ボタン）で押したキーではメニューを開閉しない
+      if (event.target !== icon) return
       if (event.key !== 'Enter' && event.key !== ' ') return
       event.preventDefault()
       const imageId = parseInt(icon.dataset.imageId)
@@ -7625,6 +7735,14 @@ function renderNodeImageIcons(nodeId) {
       if (!image?.url) return
       openImageInViewer({ url: image.url, alt: image.file_name })
       closeNodeImageMenu()
+    })
+  })
+
+  listEl.querySelectorAll('.node-image-menu-size').forEach(select => {
+    select.addEventListener('change', async () => {
+      const imageId = parseInt(select.dataset.imageId)
+      const percent = parseInt(select.value)
+      await handleNodeImageResize(nodeId, imageId, percent)
     })
   })
 
@@ -9971,6 +10089,37 @@ function makeNodeLinkInteractive(anchor) {
       showToast(t('editor.requestedNodeOpenFailed'), 'error')
     }
   })
+}
+
+// ツリーの編集履歴はオーナーと編集者だけが見られる（閲覧者には出さない。2026-11-29 決定）
+function canViewTreeActivity() {
+  return currentUserRole === 'owner' || currentUserRole === 'editor'
+}
+
+// 編集履歴の「←」から対象ノードを開く。移動できたら true（ポップアップを閉じる）。
+// 記録当時ではなく現在の所在で開くため、ノード・関係を読み直してから
+// ノードリンクと同じ規則（ゴミ箱専用ならゴミ箱ビュー、それ以外は通常ビュー）で選ぶ
+async function openNodeFromActivity(nodeId) {
+  if (!nodeId) return false
+  if (selectedNodeId === nodeId) {
+    // 開いているノードは読み直さない（未保存の編集をそのまま残す）。位置だけ示す
+    revealDisplayedNodeInTree(nodeId, selectedNodePath)
+    return true
+  }
+  const okToProceed = await runWithUnsavedGuard(async () => {})
+  if (!okToProceed) return false
+  await fetchNodes()
+  if (!nodes.some((node) => node.id === nodeId)) {
+    showToast(t('editor.requestedNodeOpenFailed'), 'error')
+    return false
+  }
+  switchViewForNodeOpen(nodeId)
+  const opened = await openNodeAlongPreferredPath(nodeId)
+  if (!opened) {
+    showToast(t('editor.requestedNodeOpenFailed'), 'error')
+    return false
+  }
+  return true
 }
 
 // ノードリンク・URL直接表示からノードを開くときのビュー切替。

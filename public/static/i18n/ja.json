@@ -404,7 +404,10 @@
     "imageMenuLabel": "画像メニュー",
     "openInNewTab": "別タブで表示",
     "fileName": "ファイル名",
-    "imageThumbnail": "画像サムネイル",
+    "imageSize": "サイズ変更",
+    "imageSizeCustom": "その他（{value}）",
+    "imageSizeMixed": "混在",
+    "imageResizeFailed": "画像のサイズ変更に失敗しました",
     "imageThumbnailLoadFailed": "画像サムネイルを読み込めませんでした",
     "imageInsertPreviewDenied": "プレビュー中は画像を挿入できません。編集表示に切り替えてください",
     "imageOperationUnavailable": "この画面では画像操作できません",
@@ -619,5 +622,23 @@
       "privacy": "プライバシー",
       "switchLanguage": "English"
     }
+  },
+  "activity": {
+    "title": "ツリーの編集履歴",
+    "open": "編集履歴",
+    "refresh": "最新の履歴を読み直す",
+    "close": "閉じる",
+    "loadMore": "もっと表示",
+    "loading": "読み込み中…",
+    "empty": "まだ履歴がありません",
+    "loadFailed": "履歴を読み込めませんでした",
+    "forbidden": "このツリーの履歴を見る権限がありません",
+    "unknownUser": "不明なユーザー",
+    "deletedNode": "削除済みノード",
+    "colDate": "日時",
+    "colOperation": "操作",
+    "colNode": "ノード名",
+    "colActor": "操作した人",
+    "showInTree": "このノードをツリー上に表示"
   }
 }

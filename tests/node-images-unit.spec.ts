@@ -1,5 +1,11 @@
 import { test, expect } from '@playwright/test'
-import { normalizeImageBaseName, stripNodeImageMarkdownReferences, validateImageMagicBytes } from '../src/utils/node-images'
+import {
+  normalizeImageBaseName,
+  readNodeImageSize,
+  resizeNodeImageReferences,
+  stripNodeImageMarkdownReferences,
+  validateImageMagicBytes,
+} from '../src/utils/node-images'
 import { validateNodeImage } from '../src/services/node-images'
 
 const url = (id: number) => `/api/trees/1/nodes/Abc123/images/${id}/file`
@@ -73,6 +79,110 @@ test.describe('stripNodeImageMarkdownReferences: 対象の画像タグだけを�
     expect(stripNodeImageMarkdownReferences('', url(5))).toBe('')
     expect(stripNodeImageMarkdownReferences(null, url(5))).toBe('')
     expect(stripNodeImageMarkdownReferences(undefined, url(5))).toBe('')
+  })
+})
+
+const imgTag = (id: number, attrs = '') => `<img src="${url(id)}"${attrs}>`
+
+test.describe('stripNodeImageMarkdownReferences: <img> タグも取り除く', () => {
+  test('<img> だけの行は行ごと取り除く', () => {
+    expect(stripNodeImageMarkdownReferences(`前\n${imgTag(5, ' width="50%"')}\n後`, url(5))).toBe('前\n後')
+  })
+
+  test('同じ行に他の文字があれば、タグだけを取り除く', () => {
+    expect(stripNodeImageMarkdownReferences(`前 ${imgTag(5)} 後`, url(5))).toBe('前  後')
+  })
+
+  test('別の画像の <img>（IDの前方一致を含む）は残す', () => {
+    const content = `${imgTag(55, ' width="50%"')}\n${imgTag(6)}\n${imgTag(5)}`
+    expect(stripNodeImageMarkdownReferences(content, url(5))).toBe(`${imgTag(55, ' width="50%"')}\n${imgTag(6)}`)
+  })
+
+  test('属性の順番・引用符・/> の有無・大文字の IMG に対応する', () => {
+    const variants = [
+      `<img width="50%" src="${url(5)}" alt="a">`,
+      `<img src='${url(5)}' width='50%'>`,
+      `<img src="${url(5)}" />`,
+      `<img src=${url(5)}>`,
+      `<IMG SRC="${url(5)}" WIDTH="50%">`,
+      `<img\n  src="${url(5)}"\n  width="50%"\n>`,
+      `<img alt="a > b" src="${url(5)}">`,
+    ]
+    for (const variant of variants) {
+      expect(stripNodeImageMarkdownReferences(`${variant}\n残す`, url(5))).toBe('残す')
+    }
+  })
+
+  test('![…](url) と <img> が混在していても両方取り除く', () => {
+    expect(stripNodeImageMarkdownReferences(`${tag('a', 5)}\n本文\n${imgTag(5, ' width="30%"')}`, url(5))).toBe('本文')
+  })
+
+  test('src が無い <img>・別の属性に URL を持つ <img> は残す', () => {
+    const content = `<img alt="${url(5)}">\n<img data-src="${url(5)}" src="${url(6)}">`
+    expect(stripNodeImageMarkdownReferences(content, url(5))).toBe(content)
+  })
+})
+
+test.describe('readNodeImageSize: 本文から今のサイズを読む', () => {
+  test('![…](url) は 100、<img width="N%"> は N', () => {
+    expect(readNodeImageSize(tag('a', 5), url(5))).toEqual({ kind: 'percent', percent: 100 })
+    expect(readNodeImageSize(imgTag(5, ' width="40%"'), url(5))).toEqual({ kind: 'percent', percent: 40 })
+    expect(readNodeImageSize(imgTag(5), url(5))).toEqual({ kind: 'percent', percent: 100 })
+  })
+
+  test('タグが無いときは none', () => {
+    expect(readNodeImageSize(`本文 ${tag('a', 6)}`, url(5))).toEqual({ kind: 'none' })
+  })
+
+  test('選択肢にない値（px・10刻みでない%）は custom で、元の値を返す', () => {
+    expect(readNodeImageSize(imgTag(5, ' width="300"'), url(5))).toEqual({ kind: 'custom', value: '300' })
+    expect(readNodeImageSize(imgTag(5, ' width="55%"'), url(5))).toEqual({ kind: 'custom', value: '55%' })
+  })
+
+  test('複数のタグのサイズがそろっていれば その値、違えば mixed', () => {
+    expect(readNodeImageSize(`${imgTag(5, ' width="40%"')}\n${imgTag(5, " width='40%'")}`, url(5))).toEqual({ kind: 'percent', percent: 40 })
+    expect(readNodeImageSize(`${tag('a', 5)}\n${imgTag(5, ' width="40%"')}`, url(5))).toEqual({ kind: 'mixed' })
+  })
+})
+
+test.describe('resizeNodeImageReferences: 本文の画像のサイズを変える', () => {
+  test('90% 以下は <img src alt width> にする（alt は元の ![…] の文字）', () => {
+    expect(resizeNodeImageReferences(`前\n${tag('a.png', 5)}\n後`, url(5), 50, 'file.png'))
+      .toBe(`前\n<img src="${url(5)}" alt="a.png" width="50%">\n後`)
+  })
+
+  test('100% は ![alt](url) に戻す（alt は <img> の alt）', () => {
+    expect(resizeNodeImageReferences(`<img width='30%' alt="a.png" src="${url(5)}" />`, url(5), 100, 'file.png'))
+      .toBe(tag('a.png', 5))
+  })
+
+  test('alt が無い <img> はファイル名を使う', () => {
+    expect(resizeNodeImageReferences(imgTag(5, ' width="30%"'), url(5), 100, 'file.png')).toBe(tag('file.png', 5))
+  })
+
+  test('同じ画像のタグはすべて同じサイズにし、別の画像は触らない', () => {
+    const content = `${tag('a', 5)} と ${imgTag(5, ' width="300"')}\n${tag('b', 6)}\n${imgTag(55, ' width="20%"')}`
+    expect(resizeNodeImageReferences(content, url(5), 70, 'f.png')).toBe(
+      `<img src="${url(5)}" alt="a" width="70%"> と <img src="${url(5)}" alt="f.png" width="70%">\n${tag('b', 6)}\n${imgTag(55, ' width="20%"')}`
+    )
+  })
+
+  test('alt の " < > & は属性用にエスケープし、100% に戻すと元の文字に戻る', () => {
+    const resized = resizeNodeImageReferences(tag('a "x" <y> & z', 5), url(5), 40, 'f.png')
+    expect(resized).toBe(`<img src="${url(5)}" alt="a &quot;x&quot; &lt;y&gt; &amp; z" width="40%">`)
+    expect(resizeNodeImageReferences(resized, url(5), 100, 'f.png')).toBe(tag('a "x" <y> & z', 5))
+  })
+
+  test('![…](url "title") の title は <img title> と相互に引き継ぐ', () => {
+    const resized = resizeNodeImageReferences(`![a](${url(5)} "t")`, url(5), 40, 'f.png')
+    expect(resized).toBe(`<img src="${url(5)}" alt="a" title="t" width="40%">`)
+    expect(resizeNodeImageReferences(resized, url(5), 100, 'f.png')).toBe(`![a](${url(5)} "t")`)
+  })
+
+  test('対象のタグが無ければ content をそのまま返す', () => {
+    const content = `abc  \n\n${tag('b', 6)}`
+    expect(resizeNodeImageReferences(content, url(5), 50, 'f.png')).toBe(content)
+    expect(resizeNodeImageReferences(null, url(5), 50, 'f.png')).toBe('')
   })
 })
 

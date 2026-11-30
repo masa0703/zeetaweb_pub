@@ -1,0 +1,272 @@
+/* ツリーの編集履歴（ヘッダーの履歴ボタンとポップアップ）。処理は /static/tree-activity.js */
+
+:root {
+  --activity-surface: #ffffff;
+  --activity-surface-muted: #f9fafb;
+  --activity-border: #e5e7eb;
+  --activity-text: #1f2937;
+  --activity-text-muted: #6b7280;
+  --activity-accent: #4f46e5;
+  --activity-hover: #f3f4f6;
+  --activity-error: #b91c1c;
+}
+
+html.theme-dark {
+  --activity-surface: #1f2937;
+  --activity-surface-muted: #111827;
+  --activity-border: #374151;
+  --activity-text: #e5e7eb;
+  --activity-text-muted: #9ca3af;
+  --activity-accent: #a5b4fc;
+  --activity-hover: rgba(255, 255, 255, 0.08);
+  --activity-error: #fca5a5;
+}
+
+.tree-activity-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--activity-text-muted);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.tree-activity-btn:hover,
+.tree-activity-btn:focus-visible {
+  background: var(--activity-hover);
+  color: var(--activity-accent);
+}
+
+.tree-activity-btn:focus-visible,
+#tree-activity-modal button:focus-visible {
+  outline: 2px solid var(--activity-accent);
+  outline-offset: 1px;
+}
+
+#tree-activity-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10020;
+  pointer-events: none;
+}
+
+#tree-activity-modal[hidden] {
+  display: none;
+}
+
+.tree-activity-dialog {
+  position: absolute;
+  top: 88px;
+  left: 24px;
+  width: 720px;
+  /* 初期の高さは、内容に応じて伸びていた最大高さ (100vh - 120px) の半分。右下で変えられる */
+  height: calc((100vh - 120px) / 2);
+  min-width: 320px;
+  min-height: 200px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  resize: both;
+  display: flex;
+  flex-direction: column;
+  background: var(--activity-surface);
+  color: var(--activity-text);
+  border: 1px solid var(--activity-border);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.tree-activity-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px 8px 14px;
+  border-bottom: 1px solid var(--activity-border);
+  background: var(--activity-surface-muted);
+  /* 見出しをつかんで移動する（ボタンの上は除く） */
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
+
+.tree-activity-header button {
+  cursor: pointer;
+}
+
+.tree-activity-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.tree-activity-header-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.tree-activity-refresh,
+.tree-activity-close,
+.tree-activity-go {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--activity-text-muted);
+  cursor: pointer;
+}
+
+.tree-activity-refresh:hover:not(:disabled),
+.tree-activity-close:hover,
+.tree-activity-go:hover:not(:disabled) {
+  background: var(--activity-hover);
+  color: var(--activity-accent);
+}
+
+.tree-activity-refresh:disabled,
+.tree-activity-go:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.tree-activity-columns,
+.tree-activity-row {
+  display: grid;
+  grid-template-columns: 28px 8.5rem 9.5rem minmax(0, 1fr) minmax(0, 11rem);
+  gap: 10px;
+  align-items: center;
+  padding: 0 14px 0 8px;
+}
+
+.tree-activity-columns {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--activity-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--activity-text-muted);
+}
+
+.tree-activity-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.tree-activity-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tree-activity-row {
+  min-height: 36px;
+  border-bottom: 1px solid var(--activity-border);
+  font-size: 13px;
+}
+
+.tree-activity-date {
+  color: var(--activity-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tree-activity-op {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tree-activity-node,
+.tree-activity-actor {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-activity-node.is-deleted {
+  color: var(--activity-text-muted);
+  font-style: italic;
+}
+
+.tree-activity-actor {
+  color: var(--activity-text-muted);
+}
+
+.tree-activity-status {
+  margin: 0;
+  padding: 14px;
+  font-size: 13px;
+  color: var(--activity-text-muted);
+}
+
+.tree-activity-status:empty {
+  display: none;
+}
+
+.tree-activity-status.is-error {
+  color: var(--activity-error);
+}
+
+.tree-activity-more {
+  display: block;
+  width: calc(100% - 28px);
+  margin: 10px 14px 12px;
+  padding: 6px 0;
+  border: 1px solid var(--activity-border);
+  border-radius: 6px;
+  background: var(--activity-surface);
+  color: var(--activity-text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tree-activity-more:hover:not(:disabled) {
+  background: var(--activity-hover);
+}
+
+.tree-activity-more:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.tree-activity-more[hidden] {
+  display: none;
+}
+
+/* 狭い画面: 1行目に「← ノード名」、2行目に「日時・操作・操作した人」 */
+@media (max-width: 640px) {
+  .tree-activity-dialog {
+    top: 72px;
+    left: 12px;
+    width: calc(100vw - 24px);
+  }
+
+  .tree-activity-columns {
+    display: none;
+  }
+
+  .tree-activity-row {
+    grid-template-columns: 28px auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "go node node node"
+      ". date op actor";
+    row-gap: 2px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .tree-activity-go { grid-area: go; }
+  .tree-activity-node { grid-area: node; font-weight: 600; }
+  .tree-activity-date { grid-area: date; font-size: 12px; }
+  .tree-activity-op { grid-area: op; font-size: 12px; }
+  .tree-activity-actor { grid-area: actor; font-size: 12px; }
+}
