@@ -1,3 +1,5 @@
+import { MAX_NODE_IMAGE_DELETE_IDS } from '../services/node-images'
+
 export type McpToolAccessLevel = 'read' | 'write'
 export type McpPermissionPreset = 'full_access' | 'read_only'
 
@@ -386,6 +388,27 @@ export const MCP_TOOL_REGISTRY: McpToolDefinition[] = [
         size_bytes: { type: 'integer', description: 'Exact size of the file in bytes' },
       },
       required: ['node_id', 'filename', 'content_type', 'size_bytes'],
+    },
+  },
+  {
+    name: 'delete_node_image',
+    accessLevel: 'write',
+    description: 'Delete images belonging to one node. Specify image_id or image_ids. If any ID is invalid or belongs to another node, no requested image is deleted. Returns deleted, an array of image_id and filename entries in input order. Node content is unchanged. References to deleted images will stop working.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        node_id: { type: 'string', description: '6-character base58 public node ID' },
+        image_id: { type: 'integer', minimum: 1 },
+        image_ids: {
+          type: 'array',
+          items: { type: 'integer', minimum: 1 },
+          minItems: 1,
+          maxItems: MAX_NODE_IMAGE_DELETE_IDS,
+          uniqueItems: true,
+        },
+      },
+      required: ['node_id'],
+      oneOf: [{ required: ['image_id'] }, { required: ['image_ids'] }],
     },
   },
   {

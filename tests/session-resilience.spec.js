@@ -40,7 +40,7 @@ async function sessionCookie(page) {
   return cookies.find(cookie => cookie.name === 'session')
 }
 
-async function createEditableNode(page) {
+async function createEditableNode(page, content = 'Original content') {
   const treeResponse = await page.request.post(`${BASE_URL}/api/trees`, {
     data: { name: 'Session resilience tree', description: '' }
   })
@@ -48,7 +48,7 @@ async function createEditableNode(page) {
   const nodeResponse = await page.request.post(`${BASE_URL}/api/trees/${tree.id}/nodes/with-parent`, {
     data: {
       title: 'Original title',
-      content: 'Original content',
+      content,
       author_user_id: 1,
       parent_node_id: tree.root_node_id
     }
@@ -151,7 +151,8 @@ test.describe('Session resilience', () => {
 
   test('TC-FUNC-065: routes a restored stale draft through version conflict handling', async ({ page }) => {
     await testLogin(page)
-    const { tree, node } = await createEditableNode(page)
+    const common = Array.from({ length: 30 }, (_, index) => `Common line ${index + 1}\n`).join('')
+    const { tree, node } = await createEditableNode(page, common + 'Original content')
     const editorUrl = `${BASE_URL}/index.html?tree=${tree.id}&node=${node.id}`
     await page.goto(editorUrl)
     await expect(page.locator('#node-title')).toHaveValue('Original title')
@@ -167,7 +168,7 @@ test.describe('Session resilience', () => {
     const updateResponse = await page.request.put(`${BASE_URL}/api/trees/${tree.id}/nodes/${node.id}`, {
       data: {
         title: 'Server title',
-        content: current.content,
+        content: common + 'Server content',
         author_user_id: current.author_user_id,
         version: current.version
       }
@@ -179,6 +180,40 @@ test.describe('Session resilience', () => {
     await expect(page.locator('#node-title')).toHaveValue('Draft title')
     await page.click('#save-node-btn')
     await expect(page.locator('#conflict-dialog')).toBeVisible()
+    const panel = page.locator('#conflict-panel')
+    const diff = panel.locator('#conflict-diff')
+    await expect(diff.locator('.removed')).toHaveText('Original content')
+    await expect(diff.locator('.added')).toHaveText('Server content')
+    const tick = panel.locator('#conflict-diff-strip button')
+    await expect(tick).toBeVisible()
+    await tick.hover()
+    await expect(diff.locator('.node-compare-diff-hunk')).toHaveClass(/is-hover/)
+    await tick.click()
+    await expect(diff.locator('.node-compare-diff-hunk')).toHaveClass(/is-flash/)
+    await expect.poll(() => diff.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
+    const before = await panel.boundingBox()
+    await page.mouse.move(before.x + before.width - 4, before.y + before.height - 4)
+    await page.mouse.down()
+    await page.mouse.move(before.x + before.width + 76, before.y + before.height + 46, { steps: 8 })
+    await page.mouse.up()
+    await expect.poll(async () => (await panel.boundingBox()).width).toBeGreaterThan(before.width)
+    await expect.poll(async () => (await panel.boundingBox()).height).toBeGreaterThan(before.height)
+    await expect(panel.locator('#conflict-use-server')).toBeInViewport()
+    await expect(panel.locator('#conflict-use-mine')).toBeInViewport()
+    await panel.locator('#conflict-use-mine').focus()
+    await page.keyboard.press('Tab')
+    await expect(panel.locator('#conflict-dialog-close')).toBeFocused()
+    await page.keyboard.press('Shift+Tab')
+    await expect(panel.locator('#conflict-use-mine')).toBeFocused()
+    await panel.locator('#conflict-cancel').click()
+    await expect(panel).toBeHidden()
+    await expect(page.locator('#node-title')).toHaveValue('Draft title')
+    await page.evaluate(() => { window.Diff = undefined })
+    await page.click('#save-node-btn')
+    await expect(diff).toContainText('Original content')
+    await expect(diff).toContainText('Server content')
+    await page.keyboard.press('Escape')
+    await expect(panel).toBeHidden()
   })
 
   test('TC-AUTH-008: ignores 401 responses from a different origin', async ({ page }) => {

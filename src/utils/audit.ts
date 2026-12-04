@@ -62,6 +62,7 @@ export type AuditAction =
   | 'mcp.node.image_create'
   | 'mcp.node.image_upload_issue'
   | 'mcp.node.image_upload'
+  | 'mcp.node.image_delete'
   | 'mcp.link_node'
   | 'mcp.link_nodes'
   | 'mcp.unlink_node'

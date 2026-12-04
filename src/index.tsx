@@ -108,7 +108,7 @@ import {
   checkCircularReference,
   getAccessibleNodeIds,
 } from './utils/node-relations'
-import { storeNodeImage, validateNodeImage, type NodeImageRejection } from './services/node-images'
+import { newNodeImageStorageKey, storeNodeImage, validateNodeImage, type NodeImageRejection } from './services/node-images'
 import { MCP_IMAGE_UPLOAD_PATH, consumeImageUpload } from './services/mcp-image-uploads'
 import { parseSearchQuery } from './services/search'
 import { readTreeActivity } from './services/tree-activity'
@@ -236,7 +236,7 @@ async function copyImagesForDuplicatedNode(
       fileName = buildStoredImageFileName(normalizedBaseName, ext, fileNameSerial)
     }
 
-    const targetR2Key = `tree_${treeId}/node_${targetNodeId}/${fileName}`
+    const targetR2Key = newNodeImageStorageKey(treeId, targetNodeId, fileName)
     await imageBucket.put(targetR2Key, sourceBytes, {
       httpMetadata: { contentType: sourceImage.mime_type || 'application/octet-stream' },
     })
@@ -765,7 +765,8 @@ const CSP_DIRECTIVES = [
   "default-src 'self'",
   // 'unsafe-inline'/'unsafe-eval' は Tailwind CDN ランタイムと既存インライン onclick が必要としている。
   // インラインハンドラを廃止できれば 'unsafe-inline' を外せる。
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
+  // static.cloudflareinsights.com は Cloudflare Web Analytics の自動挿入ビーコン（送信先は同一オリジンの /cdn-cgi/rum なので connect-src は 'self' のまま）
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://static.cloudflareinsights.com",
   "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com",
   "font-src 'self' data: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net",
   // Google アバター等の外部画像と base64 画像（ペースト時）を許容
@@ -6629,12 +6630,40 @@ const getEditorHTML = () => `
           .node-compare-diff-line.removed::before { content: "- "; color: #cf222e; font-weight: 600; }
           /* 差分ナビ帯。本文スクロールコンテナ(#node-compare-diff)の外に置き、
              目盛位置は本文の scrollHeight 比例で JS が実測して出す（行番号換算は折返しでズレる） */
-          #node-compare-diff-strip {
+          #node-compare-diff-strip, #conflict-diff-strip {
             position: relative;
             flex: 0 0 24px;
             background: #f8fafc;
             border-left: 1px solid #e5e7eb;
           }
+          #conflict-panel {
+            display: flex;
+            flex-direction: column;
+            resize: both;
+            overflow: auto;
+            width: min(580px, calc(100% - 24px));
+            height: 335px;
+            min-width: min(300px, calc(100% - 24px));
+            min-height: min(270px, calc(100% - 24px));
+            max-width: calc(100% - 24px);
+            max-height: calc(100% - 24px);
+          }
+          #conflict-panel > header, .conflict-actions { flex: none; }
+          .conflict-body { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+          .conflict-titles { overflow-wrap: anywhere; max-height: 3em; overflow: auto; }
+          .conflict-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+          .conflict-comparison { display: flex; flex: 1; min-height: 0; margin-top: 8px; overflow: hidden; }
+          #conflict-diff { position: relative; flex: 1; min-width: 0; overflow: auto; }
+          .conflict-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-right: 24px; }
+          .conflict-actions button {
+            border: 1px solid #9ca3af;
+            border-radius: 6px;
+            padding: 4px 10px;
+            min-height: 34px;
+            font-size: 13px;
+          }
+          .conflict-actions button:hover { background: rgba(148, 163, 184, 0.18); }
+          #conflict-cancel { margin-right: auto; }
           .node-compare-tick {
             position: absolute;
             left: 2px;
@@ -7349,7 +7378,7 @@ const getEditorHTML = () => `
           html.theme-dark .node-compare-diff-line.added::before { color: #3fb950; }
           html.theme-dark .node-compare-diff-line.removed { background: rgba(248, 81, 73, 0.15); }
           html.theme-dark .node-compare-diff-line.removed::before { color: #f85149; }
-          html.theme-dark #node-compare-diff-strip { background: #111827; border-left-color: #374151; }
+          html.theme-dark #node-compare-diff-strip, html.theme-dark #conflict-diff-strip { background: #111827; border-left-color: #374151; }
 
           /* CONTENT ヘッダー・本文検索 */
           html.theme-dark #editor-panel .editor-content-header { background: #1f2937; }
@@ -7588,76 +7617,34 @@ const getEditorHTML = () => `
 
         <!-- Version Conflict Resolution Dialog -->
         <div id="conflict-dialog" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50">
-            <div class="bg-white rounded-lg shadow-xl max-w-4xl w-full mx-4 overflow-y-auto" style="max-height: 90vh;">
-                <div class="p-6 border-b border-gray-200">
-                    <div class="flex items-center justify-between">
-                        <h2 class="text-2xl font-bold text-gray-800">
-                            <i class="fas fa-exclamation-triangle text-yellow-500 mr-2"></i>
-                            <span data-i18n="editor.conflictDetected">競合が検出されました</span>
-                        </h2>
-                        <button id="conflict-dialog-close" class="text-gray-400 hover:text-gray-600">
-                            <i class="fas fa-times text-xl"></i>
-                        </button>
+            <section id="conflict-panel" class="bg-white rounded-lg shadow-xl" role="dialog" aria-modal="true" aria-labelledby="conflict-heading" aria-describedby="conflict-description">
+                <header class="px-4 py-3 border-b border-gray-200">
+                    <div class="flex items-center justify-between gap-2">
+                        <h2 id="conflict-heading" class="font-semibold text-gray-800" data-i18n="editor.conflictDetected">保存の競合</h2>
+                        <button type="button" id="conflict-dialog-close" class="px-2 text-gray-600" aria-labelledby="conflict-cancel">×</button>
                     </div>
-                    <p class="text-gray-600 mt-2" data-i18n="editor.conflictDescription">
-                        このノードは他のユーザーによって更新されました。以下のいずれかを選択してください。
-                    </p>
-                </div>
-
-                <div class="p-6 space-y-6">
-                    <!-- Your Version -->
-                    <div class="border border-blue-200 rounded-lg p-4 bg-blue-50">
-                        <h3 class="text-lg font-semibold text-blue-900 mb-3">
-                            <i class="fas fa-user mr-2"></i><span data-i18n="editor.yourChanges">あなたの変更</span>
-                        </h3>
-                        <div class="space-y-3 bg-white p-4 rounded">
-                            <div>
-                                <label class="text-sm font-medium text-gray-700" data-i18n="editor.titleLabel">タイトル:</label>
-                                <div id="conflict-your-title" class="text-gray-900 mt-1"></div>
-                            </div>
-                            <div>
-                                <label class="text-sm font-medium text-gray-700" data-i18n="editor.contentLabel">内容:</label>
-                                <div id="conflict-your-content" class="text-gray-900 mt-1 whitespace-pre-wrap max-h-40 overflow-y-auto"></div>
-                            </div>
-                        </div>
+                    <p id="conflict-description" class="text-sm text-gray-600" data-i18n="editor.conflictDescription">編集中にサーバー版が更新されました。使用する版を選んでください。</p>
+                </header>
+                <div class="conflict-body px-4 py-3">
+                    <div class="conflict-titles text-sm font-semibold">
+                        <span id="conflict-your-title"></span>
+                        <span id="conflict-server-title-group" class="hidden"> → <span id="conflict-server-title"></span></span>
                     </div>
-
-                    <!-- Server Version -->
-                    <div class="border border-green-200 rounded-lg p-4 bg-green-50">
-                        <h3 class="text-lg font-semibold text-green-900 mb-3">
-                            <i class="fas fa-server mr-2"></i><span data-i18n="editor.latestServerVersion">サーバー上の最新バージョン</span>
-                        </h3>
-                        <div class="space-y-3 bg-white p-4 rounded">
-                            <div>
-                                <label class="text-sm font-medium text-gray-700" data-i18n="editor.titleLabel">タイトル:</label>
-                                <div id="conflict-server-title" class="text-gray-900 mt-1"></div>
-                            </div>
-                            <div>
-                                <label class="text-sm font-medium text-gray-700" data-i18n="editor.contentLabel">内容:</label>
-                                <div id="conflict-server-content" class="text-gray-900 mt-1 whitespace-pre-wrap max-h-40 overflow-y-auto"></div>
-                            </div>
-                            <div class="text-sm text-gray-500">
-                                <span><span data-i18n="editor.updatedByLabel">更新者:</span> <span id="conflict-server-author"></span></span>
-                                <span class="ml-4"><span data-i18n="editor.versionLabel">バージョン:</span> <span id="conflict-server-version"></span></span>
-                            </div>
-                        </div>
+                    <div class="conflict-meta text-xs text-gray-600">
+                        <span data-i18n="editor.conflictDiffDirection">自分の版 → サーバー版</span>
+                        <span><span data-i18n="editor.versionLabel">バージョン:</span> <span id="conflict-server-version"></span></span>
+                    </div>
+                    <div class="conflict-comparison border border-gray-200 rounded">
+                        <div id="conflict-diff" tabindex="0" aria-labelledby="conflict-heading"></div>
+                        <div id="conflict-diff-strip"></div>
                     </div>
                 </div>
-
-                <div class="p-6 border-t border-gray-200 bg-gray-50 flex gap-3">
-                    <button id="conflict-use-server" class="flex-1 px-6 py-3 bg-green-500 text-white rounded-lg hover:bg-green-600 font-medium">
-                        <i class="fas fa-check mr-2"></i><span data-i18n="editor.useServerVersion">サーバー版を使用</span>
-                        <p class="text-sm mt-1 opacity-90" data-i18n="editor.useServerDescription">あなたの変更を破棄し、サーバーの最新版を使用します</p>
-                    </button>
-                    <button id="conflict-use-mine" class="flex-1 px-6 py-3 bg-blue-500 text-white rounded-lg hover:bg-blue-600 font-medium">
-                        <i class="fas fa-save mr-2"></i><span data-i18n="editor.keepMyVersion">自分の版を維持</span>
-                        <p class="text-sm mt-1 opacity-90" data-i18n="editor.keepMyDescription">サーバー版を上書きして、あなたの変更を保存します</p>
-                    </button>
-                    <button id="conflict-cancel" class="px-6 py-3 bg-gray-500 text-white rounded-lg hover:bg-gray-600 font-medium">
-                        <i class="fas fa-times mr-2"></i><span data-i18n="common.cancel">キャンセル</span>
-                    </button>
-                </div>
-            </div>
+                <footer class="conflict-actions px-4 py-3 border-t border-gray-200">
+                    <button type="button" id="conflict-cancel" data-i18n="common.cancel">キャンセル</button>
+                    <button type="button" id="conflict-use-server" data-i18n="editor.useServerVersion">サーバー版を使用</button>
+                    <button type="button" id="conflict-use-mine" data-i18n="editor.keepMyVersion">自分の版を使用</button>
+                </footer>
+            </section>
         </div>
 
         <!-- ツリー管理モーダルは body 末尾に置く（編集画面の既存ボタンより後ろにして、文書順での取り違えを防ぐ） -->

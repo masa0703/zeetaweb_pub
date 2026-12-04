@@ -3884,19 +3884,21 @@ function closeNodeCompareOverlay() {
   if (!overlay) return
   overlay.classList.remove('flex')
   overlay.classList.add('hidden')
+  document.getElementById('node-compare-diff-strip')?.compareResizeObserver?.disconnect()
 }
 
 // ユニファイド差分行と、右端の差分ナビ帯を描く。行はそのまま、連続する added/removed の
 // 区間（hunk）は div.node-compare-diff-hunk で包む。帯の目盛は hunk 単位で作る
 function renderNodeCompareDiff(container, stripEl, oldContent, newContent) {
   container.replaceChildren()
+  stripEl?.compareResizeObserver?.disconnect()
   stripEl?.replaceChildren()
   if (!window.Diff || typeof window.Diff.diffLines !== 'function') {
     const missing = document.createElement('div')
     missing.className = 'p-4 text-sm text-red-600'
     missing.textContent = t('editor.compareLoadFailed')
     container.appendChild(missing)
-    return
+    return false
   }
   const fragment = document.createDocumentFragment()
   const hunks = []
@@ -3930,6 +3932,7 @@ function renderNodeCompareDiff(container, stripEl, oldContent, newContent) {
   }
   container.appendChild(fragment)
   if (stripEl && hunks.length) buildNodeCompareStrip(stripEl, container, hunks)
+  return true
 }
 
 // 差分ナビ帯を作る。目盛クリックで該当 hunk へ jump、ホバー/フォーカスで本文側を強調する。
@@ -3980,15 +3983,9 @@ function buildNodeCompareStrip(stripEl, diffEl, hunks) {
     }
   }
   positionTicks()
-  // 目盛位置は本文の折返しに依存する。パネル幅は vw/vh 由来なので window resize で再計算する。
-  // 帯は再 render のたびに作り直すので、前回のリスナーを外してから登録し直す（window 側に溜めない）
-  if (stripEl.compareResizeHandler) window.removeEventListener('resize', stripEl.compareResizeHandler)
-  let resizeTimer = null
-  stripEl.compareResizeHandler = () => {
-    clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(positionTicks, 150)
-  }
-  window.addEventListener('resize', stripEl.compareResizeHandler)
+  // パネルをドラッグでリサイズしたときも、折り返し後の行位置から目盛を再計算する。
+  stripEl.compareResizeObserver = new ResizeObserver(positionTicks)
+  stripEl.compareResizeObserver.observe(diffEl)
 }
 
 async function openNodeCompareOverlay() {
@@ -4042,7 +4039,7 @@ async function openNodeCompareOverlay() {
       fetchVersionContent(requestOld),
       fetchVersionContent(requestNew),
     ])
-    if (isStale()) return
+    if (isStale() || overlay.classList.contains('hidden')) return
     renderNodeCompareDiff(diffEl, stripEl, oldContent, newContent)
     statusEl.classList.add('hidden')
   } catch (error) {
@@ -4720,25 +4717,40 @@ async function handleVersionConflict(nodeId, yourData, conflictData) {
   const dialog = document.getElementById('conflict-dialog')
   const serverData = conflictData.server_data
 
-  // Fill in your changes
   document.getElementById('conflict-your-title').textContent = yourData.title
-  document.getElementById('conflict-your-content').textContent = yourData.content || ''
-
-  // Fill in server version
   document.getElementById('conflict-server-title').textContent = serverData.title
-  document.getElementById('conflict-server-content').textContent = serverData.content || ''
-  document.getElementById('conflict-server-author').textContent = serverData.author_display_name || serverData.author_email || 'Unknown'
+  document.getElementById('conflict-server-title-group').classList.toggle('hidden', yourData.title === serverData.title)
   document.getElementById('conflict-server-version').textContent = conflictData.current_version
 
-  // Show dialog
+  const diff = document.getElementById('conflict-diff')
+  const strip = document.getElementById('conflict-diff-strip')
+  const previousFocus = document.activeElement
   dialog.classList.remove('hidden')
   dialog.classList.add('flex')
+  if (!renderNodeCompareDiff(diff, strip, yourData.content || '', serverData.content || '')) {
+    for (const [label, content] of [
+      ['editor.yourChanges', yourData.content],
+      ['editor.latestServerVersion', serverData.content],
+    ]) {
+      const heading = document.createElement('h3')
+      heading.className = 'px-4 text-sm font-semibold'
+      heading.textContent = t(label)
+      const body = document.createElement('div')
+      body.className = 'node-compare-diff-line'
+      body.textContent = content || ''
+      diff.append(heading, body)
+    }
+  }
+  diff.scrollTop = 0
 
   // Wait for user choice
   return new Promise((resolve) => {
     const cleanup = () => {
       dialog.classList.remove('flex')
       dialog.classList.add('hidden')
+      strip.compareResizeObserver?.disconnect()
+      dialog.removeEventListener('keydown', handleKeydown)
+      previousFocus?.focus()
       useServerBtn.removeEventListener('click', handleUseServer)
       useMineBtn.removeEventListener('click', handleUseMine)
       cancelBtn.removeEventListener('click', handleCancel)
@@ -4790,6 +4802,22 @@ async function handleVersionConflict(nodeId, yourData, conflictData) {
     const cancelBtn = document.getElementById('conflict-cancel')
     const closeBtn = document.getElementById('conflict-dialog-close')
 
+    const handleKeydown = event => {
+      event.stopPropagation()
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        handleCancel()
+      } else if (event.key === 'Tab') {
+        const from = event.shiftKey ? closeBtn : useMineBtn
+        if (document.activeElement === from) {
+          event.preventDefault()
+          const to = event.shiftKey ? useMineBtn : closeBtn
+          to.focus()
+        }
+      }
+    }
+    dialog.addEventListener('keydown', handleKeydown)
+    cancelBtn.focus()
     useServerBtn.addEventListener('click', handleUseServer)
     useMineBtn.addEventListener('click', handleUseMine)
     cancelBtn.addEventListener('click', handleCancel)

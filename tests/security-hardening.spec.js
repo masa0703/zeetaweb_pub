@@ -106,4 +106,17 @@ test.describe('セキュリティ強化（コードレビュー高対応）', ()
       expect(r.url).toMatch(/@1\.22\.0/)
     }
   })
+
+  test('TC-SEC-HARD-004: HTML の CSP は Cloudflare Web Analytics ビーコンを許可する', async ({ page }) => {
+    // 本番では Cloudflare が HTML に static.cloudflareinsights.com のビーコンを自動挿入する。
+    // script-src に無いとブラウザがブロックし、Web Analytics が 0 件のままになる
+    for (const path of ['/', '/login']) {
+      const res = await page.request.get(path, { maxRedirects: 0 })
+      const csp = res.headers()['content-security-policy']
+      expect(csp, `${path} に CSP が無い`).toBeTruthy()
+      const directive = (name) => csp.split(';').map(d => d.trim()).find(d => d.startsWith(`${name} `))
+      expect(directive('script-src')).toContain('https://static.cloudflareinsights.com')
+      expect(directive('connect-src')).toBe("connect-src 'self'")
+    }
+  })
 })

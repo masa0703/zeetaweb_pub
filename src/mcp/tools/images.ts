@@ -3,8 +3,47 @@ import { arrayBufferToBase64, base64ToUint8Array, createMcpNodeImage } from '../
 import { isValidPublicNodeId, resolvePublicNodeId } from '../../utils/public-id'
 import { MAX_NODE_IMAGE_SIZE_BYTES, NODE_IMAGE_ALLOWED_MIMES } from '../../utils/node-images'
 import { MCP_IMAGE_UPLOAD_PATH, buildCurlCommand, issueImageUpload } from '../../services/mcp-image-uploads'
+import { deleteNodeImageRows, MAX_NODE_IMAGE_DELETE_IDS, retryNodeImageDeletions } from '../../services/node-images'
 
 const UPLOAD_FILENAME_MAX_LENGTH = 255
+
+function isValidImageId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+export async function deleteNodeImage(ctx: McpToolContext) {
+  const { id, args, db, env, principal, treeRow, accessibleSet, queueAuditLog, makeRpcResponse, toToolResult, toolError } = ctx
+  const fail = (message: string) => makeRpcResponse({ id, result: toolError(message) })
+  if (!env?.NODE_IMAGES) return fail('Image storage is not configured')
+
+  const { node_id: nodePublicId, image_id: singleId, image_ids: batchIds } = args
+  if (!isValidPublicNodeId(nodePublicId)) return fail('Invalid node_id')
+  if ((singleId === undefined) === (batchIds === undefined)) {
+    return fail('Specify exactly one of image_id and image_ids')
+  }
+  const imageIds = singleId === undefined ? batchIds : [singleId]
+  if (!Array.isArray(imageIds) || imageIds.length < 1 || imageIds.length > MAX_NODE_IMAGE_DELETE_IDS
+      || !imageIds.every(isValidImageId) || new Set(imageIds).size !== imageIds.length) {
+    return fail(`Expected 1 to ${MAX_NODE_IMAGE_DELETE_IDS} unique positive integer image IDs`)
+  }
+
+  const treeId = treeRow.tree_id
+  const nodeId = await resolvePublicNodeId(db, treeId, nodePublicId)
+  if (!nodeId) return fail('Node not found')
+  if (!accessibleSet.has(nodeId)) return fail('Access denied to node')
+
+  const deleted = await deleteNodeImageRows(db, treeId, nodeId, imageIds)
+  // Retry pending cleanup even if this request finds that its IDs were already deleted.
+  await retryNodeImageDeletions(db, env.NODE_IMAGES).catch(error => {
+    console.error('Pending node image cleanup failed', error)
+  })
+  if (!deleted.length) return fail('One or more images were not found on this node')
+
+  const positions = new Map(imageIds.map((imageId, index) => [imageId, index]))
+  deleted.sort((a, b) => positions.get(a.image_id)! - positions.get(b.image_id)!)
+  queueAuditLog({ userId: principal.user_id, action: 'mcp.node.image_delete', targetType: 'node', targetId: nodeId, treeId, source: 'mcp' })
+  return makeRpcResponse({ id, result: toToolResult({ deleted }) })
+}
 
 export async function readNodeImage(ctx: McpToolContext) {
   const { id, args, db, env, principal, treeRow, accessibleSet, queueAuditLog, makeRpcResponse, toImageResult, toolError } = ctx

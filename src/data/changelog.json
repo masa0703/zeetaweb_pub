@@ -1,5 +1,23 @@
 [
   {
+    "date": "2026-12-04",
+    "ja": [
+      "保存の競合画面をコンパクトにし、差分への移動とウィンドウのサイズ変更に対応しました"
+    ],
+    "en": [
+      "The save conflict dialog is now more compact and supports jumping to changes and resizing."
+    ]
+  },
+  {
+    "date": "2026-12-01",
+    "ja": [
+      "MCP でノードの画像を単体または一括で削除できるようになりました。無効な画像 ID が含まれる場合は、指定した画像がすべて残ります"
+    ],
+    "en": [
+      "MCP can now delete one or more images from a node. If any image ID is invalid, all requested images are kept."
+    ]
+  },
+  {
     "date": "2026-11-30",
     "ja": [
       "画像メニューに「サイズ変更」を追加しました。100%〜10% を選ぶと、本文のその画像の表示サイズが変わります。画像を削除したとき、サイズを変えた画像のタグも本文から消えるようにしました"

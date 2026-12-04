@@ -1,5 +1,8 @@
 import { test, expect } from './helpers/fixtures.js'
+import { DatabaseSync } from 'node:sqlite'
 import { waitForAppReady } from './helpers/app.js'
+import { retryNodeImageDeletions } from '../src/services/node-images.ts'
+import { TEST_DB_PATH } from './helpers/test-environment.js'
 import {
   BASE_URL,
   callMcp,
@@ -111,6 +114,107 @@ test.describe('MCP over OAuth (ツリー固有エンドポイント)', () => {
   test.beforeEach(async ({ page }) => {
     await clearTestData(page)
     await testLogin(page, 1)
+  })
+
+  test('TC-MCP-API-027: ノード画像を単体・一括で削除し、不正な要求は全件保持する', async ({ page }) => {
+    const tree = await createTree(page, 'Image deletion')
+    const root = await getTreeRootNodeId(page, tree.id)
+    const node = await createNodeWithParent(page, tree.id, 'Images', root)
+    const other = await createNodeWithParent(page, tree.id, 'Other images', root)
+    const issued = await issueMcpAuth(page, tree.id)
+    const rpc = (name, args) => ({
+      jsonrpc: '2.0', id: name, method: 'tools/call', params: { name, arguments: args },
+    })
+    const call = async (name, args) => (await callMcp(page, issued, rpc(name, args))).result
+    const remove = ids => call('delete_node_image', { node_id: node.id, ...ids })
+    const encodedImage = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII='
+    const upload = async (nodeId, filename) => {
+      const result = await call('create_node_image', {
+        node_id: nodeId, filename, content_type: 'image/png', data_base64: encodedImage,
+      })
+      expect(result.isError).toBeFalsy()
+      return result.structuredContent
+    }
+    const first = await upload(node.id, 'first.png')
+    const second = await upload(node.id, 'second.png')
+    const third = await upload(node.id, 'third.png')
+    const foreign = await upload(other.id, 'foreign.png')
+    const content = first.markdown ?? `![First](${first.url})`
+    const update = await call('update_node', { node_id: node.id, content, if_version: node.version })
+    expect(update.isError).toBeFalsy()
+
+    const readOnly = await issueMcpAuth(page, tree.id, 'read_only')
+    const denied = await callMcpWithBearer(page, readOnly.treeId, readOnly.key,
+      rpc('delete_node_image', { node_id: node.id, image_id: first.image_id }))
+    expect(denied.status()).toBe(403)
+
+    for (const args of [
+      {}, { image_ids: [] }, { image_ids: [first.image_id, first.image_id] },
+      { image_ids: [first.image_id, '1'] }, { image_id: 1.5 },
+      { image_ids: Array.from({ length: 98 }, (_, index) => index + 1) },
+      { image_id: first.image_id, image_ids: [second.image_id] },
+      { image_ids: [first.image_id, Number.MAX_SAFE_INTEGER, second.image_id] },
+      { image_ids: [first.image_id, foreign.image_id, second.image_id] },
+    ]) {
+      expect((await remove(args)).isError).toBe(true)
+    }
+    const readImage = (nodeId, imageId) => call('read_node_image', { node_id: nodeId, image_id: imageId })
+    for (const image of [first, second, third]) {
+      expect((await readImage(node.id, image.image_id)).content[0].data).toBe(encodedImage)
+    }
+    expect((await readImage(other.id, foreign.image_id)).content[0].data).toBe(encodedImage)
+
+    const [left, right] = await Promise.all([
+      remove({ image_ids: [second.image_id, first.image_id] }),
+      remove({ image_ids: [third.image_id, first.image_id] }),
+    ])
+    expect([left, right].filter(result => result.isError)).toHaveLength(1)
+    const winner = left.isError ? third : second
+    const survivor = left.isError ? second : third
+    expect((left.isError ? right : left).structuredContent.deleted).toEqual([
+      { image_id: winner.image_id, filename: winner === second ? 'second.png' : 'third.png' },
+      { image_id: first.image_id, filename: 'first.png' },
+    ])
+    expect((await readImage(node.id, survivor.image_id)).content[0].data).toBe(encodedImage)
+    expect((await remove({ image_id: survivor.image_id })).structuredContent.deleted).toEqual([
+      { image_id: survivor.image_id, filename: survivor === second ? 'second.png' : 'third.png' },
+    ])
+    const read = await call('read_node', { node_id: node.id, include_images: true })
+    expect(read.structuredContent.images).toEqual([])
+    expect(read.structuredContent.content).toBe(content)
+    expect(read.structuredContent.version).toBe(update.structuredContent.version)
+    expect((await readImage(node.id, first.image_id)).isError).toBe(true)
+    const db = new DatabaseSync(TEST_DB_PATH, { readOnly: true })
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS count FROM node_image_deletions').get().count).toBe(0)
+    } finally {
+      db.close()
+    }
+    const uploadedAgain = await upload(node.id, 'first.png')
+    expect((await readImage(node.id, uploadedAgain.image_id)).content[0].data).toBe(encodedImage)
+  })
+
+  test('TC-MCP-API-027: R2 の一時エラーで保留した画像を再試行できる', async () => {
+    const pending = [{ image_id: 10, r2_key: 'old-key' }]
+    const db = {
+      prepare(sql) {
+        if (sql.startsWith('SELECT')) return { all: async () => ({ results: [...pending] }) }
+        return { bind: id => ({ run: async () => {
+          expect(id).toBe(10)
+          pending.pop()
+        } }) }
+      },
+    }
+    const bucket = {
+      delete: async keys => {
+        expect(keys).toEqual(['old-key'])
+        throw new Error('Temporary R2 failure')
+      },
+    }
+    await expect(retryNodeImageDeletions(db, bucket)).rejects.toThrow('Temporary R2 failure')
+    expect(pending).toHaveLength(1)
+    await retryNodeImageDeletions(db, { delete: async keys => expect(keys).toEqual(['old-key']) })
+    expect(pending).toHaveLength(0)
   })
 
   test('TC-MCP-API-015: MCP 2026-07-28 Streamable HTTP と旧仕様の互換性', async ({ page }) => {

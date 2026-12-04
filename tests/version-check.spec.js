@@ -220,7 +220,7 @@ test('エディタ画面にもビルド日時グローバルとversion-checkが�
   await login(page)
   await page.goto(`${BASE_URL}/`)
   const stamp = await page.evaluate(() => window.__BUILD_STAMP__)
-  expect(stamp).toMatch(/^\d{4}-\d{4}$/)
+  expect(stamp).toMatch(/^\d{2}-\d{4}-\d{4}$/)
   const src = await page.evaluate(() => {
     const el = document.querySelector('script[src*="version-check.js"]')
     return el ? el.getAttribute('src') : null

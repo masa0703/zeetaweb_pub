@@ -100,7 +100,7 @@ export async function storeNodeImage(
   const ext = fileExt
 
   const fileName = await resolveUniqueFileName(db, treeId, nodeId, baseName, ext)
-  const r2Key = `tree_${treeId}/node_${nodeId}/${fileName}`
+  const r2Key = newNodeImageStorageKey(treeId, nodeId, fileName)
 
   await imageBucket.put(r2Key, bytes, {
     httpMetadata: { contentType: mimeType },
@@ -125,4 +125,47 @@ export async function storeNodeImage(
     await imageBucket.delete(r2Key)
     throw error
   }
+}
+
+export function newNodeImageStorageKey(treeId: number, nodeId: number, fileName: string): string {
+  // A pending deletion can outlive the metadata for an older image of the same name.
+  return `tree_${treeId}/node_${nodeId}/${crypto.randomUUID()}/${fileName}`
+}
+
+// D1 allows 100 bind variables, including tree ID, node ID, and expected row count.
+export const MAX_NODE_IMAGE_DELETE_IDS = 97
+
+type DeletedNodeImage = { image_id: number; filename: string }
+
+export async function deleteNodeImageRows(
+  db: D1Database, treeId: number, nodeId: number, imageIds: number[],
+): Promise<DeletedNodeImage[]> {
+  const placeholders = imageIds.map((_, index) => `?${index + 3}`).join(', ')
+  const matchingRows = `tree_id = ?1 AND node_id = ?2 AND id IN (${placeholders})`
+  const completeBatch = `${matchingRows}
+    AND (SELECT COUNT(*) FROM node_images WHERE ${matchingRows}) = ?${imageIds.length + 3}`
+  const bindings = [treeId, nodeId, ...imageIds, imageIds.length]
+  // Only the complete set is queued. A previously queued ID cannot match a live row
+  // because both writes commit together and node_images uses AUTOINCREMENT IDs.
+  const [, deleted] = await db.batch<DeletedNodeImage>([
+    db.prepare(`INSERT INTO node_image_deletions (image_id, r2_key)
+      SELECT id, r2_key FROM node_images WHERE ${completeBatch}`).bind(...bindings),
+    db.prepare(`DELETE FROM node_images WHERE ${matchingRows}
+      AND id IN (SELECT image_id FROM node_image_deletions)
+      RETURNING id AS image_id, file_name AS filename`).bind(treeId, nodeId, ...imageIds),
+  ])
+  return deleted.results
+}
+
+export async function retryNodeImageDeletions(db: D1Database, bucket: R2Bucket): Promise<void> {
+  const { results } = await db.prepare(
+    'SELECT image_id, r2_key FROM node_image_deletions ORDER BY image_id LIMIT 100',
+  ).all<{ image_id: number; r2_key: string }>()
+  if (!results.length) return
+
+  // R2 deletion is idempotent. Keep the pending rows if either operation fails.
+  await bucket.delete(results.map(row => row.r2_key))
+  const placeholders = results.map(() => '?').join(', ')
+  await db.prepare(`DELETE FROM node_image_deletions WHERE image_id IN (${placeholders})`)
+    .bind(...results.map(row => row.image_id)).run()
 }

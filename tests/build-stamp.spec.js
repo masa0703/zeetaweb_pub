@@ -10,13 +10,13 @@ async function login(page) {
   await waitForAppReady(page)
 }
 
-test('設定メニューにビルド日時(MMDD-HHMM)が出る', async ({ page }) => {
+test('設定メニューにビルド日時(YY-MMDD-HHMM)が出る', async ({ page }) => {
   await login(page)
 
   await openSettingsMenu(page)
   const badge = page.locator('#settings-menu #version-badge')
   await expect(badge).toBeVisible()
-  await expect(badge).toHaveText(/^\d{4}-\d{4}$/)
+  await expect(badge).toHaveText(/^\d{2}-\d{4}-\d{4}$/)
 })
 
 test('ビルド日時プレースホルダがHTMLに残っていない', async ({ request }) => {
@@ -31,5 +31,5 @@ test('GET /api/version はビルド日時とno-storeを返す', async ({ request
   expect(response.ok()).toBeTruthy()
   expect(response.headers()['cache-control']).toContain('no-store')
   const body = await response.json()
-  expect(body.build).toMatch(/^\d{4}-\d{4}$/)
+  expect(body.build).toMatch(/^\d{2}-\d{4}-\d{4}$/)
 })
